@@ -1,16 +1,40 @@
-import { useState } from "react";
+import { useEffect, useState, type MouseEvent } from "react";
 import { Admin } from "./components/Admin";
 import { Composer } from "./components/Composer";
 import { ConnectionStatus } from "./components/ConnectionStatus";
 import { EditProfile } from "./components/EditProfile";
 import { Feed } from "./components/Feed";
 import { Join } from "./components/Join";
+import { SharedPost } from "./components/SharedPost";
 import type { CalendarEvent } from "./lib/events";
 import { canHostEvents, useHandles, useRoles } from "./lib/handles";
 import { forgetSecretKey, loadSecretKey, publicKeyOf, saveSecretKey, shortKey } from "./lib/keys";
 import { RELAY_URL, useRelay } from "./lib/relay";
 
+function currentPostCode() {
+  return new URLSearchParams(window.location.search).get("post");
+}
+
 export default function App() {
+  const [postCode, setPostCode] = useState(currentPostCode);
+  useEffect(() => {
+    const update = () => setPostCode(currentPostCode());
+    window.addEventListener("popstate", update);
+    return () => window.removeEventListener("popstate", update);
+  }, []);
+
+  function navigatePost(event: MouseEvent) {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)
+      return;
+    if (!(event.target instanceof Element)) return;
+    const link = event.target.closest<HTMLAnchorElement>("a[data-post-route]");
+    if (!link) return;
+    event.preventDefault();
+    if (link.href === window.location.href) return;
+    window.history.pushState(null, "", link.href);
+    setPostCode(currentPostCode());
+  }
+
   const [secretKey, setSecretKey] = useState(loadSecretKey);
   const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null);
   const [editingProfile, setEditingProfile] = useState(false);
@@ -52,13 +76,15 @@ export default function App() {
         {pubkey && (
           <div className="me">
             <span>{myHandle ? `@${myHandle}` : shortKey(pubkey)}</span>
-            <button
-              type="button"
-              className="link"
-              onClick={() => setEditingProfile((open) => !open)}
-            >
-              {editingProfile ? "Close profile" : "Edit profile"}
-            </button>
+            {postCode === null && (
+              <button
+                type="button"
+                className="link"
+                onClick={() => setEditingProfile((open) => !open)}
+              >
+                {editingProfile ? "Close profile" : "Edit profile"}
+              </button>
+            )}
             <button type="button" className="link" onClick={logOut}>
               Log out
             </button>
@@ -66,9 +92,17 @@ export default function App() {
         )}
       </header>
 
-      <main>
+      <main onClick={navigatePost}>
         {error && <p className="error">{error}</p>}
-        {secretKey ? (
+        {postCode !== null ? (
+          <SharedPost
+            key={postCode}
+            code={postCode}
+            relay={relay}
+            connected={status === "connected"}
+            handles={handles}
+          />
+        ) : secretKey ? (
           <Admin key={pubkey} secretKey={secretKey} handles={handles}>
             {relay && (
               <>
