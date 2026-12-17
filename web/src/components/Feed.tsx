@@ -10,6 +10,7 @@ import {
 } from "../lib/events";
 import type { Handles } from "../lib/handles";
 import { groupThreads } from "../lib/threads";
+import { EOSE_TIMEOUT_MS, subscribeToPosts } from "../lib/relay";
 import { publicKeyOf, shortKey } from "../lib/keys";
 import { buildLikeEvent, countLikes, parseProfile, type Profile } from "../lib/posts";
 import { Composer } from "./Composer";
@@ -50,60 +51,9 @@ const FEED_KINDS = [1, ...CALENDAR_KINDS];
 // fine, because upsertFeedItem skips the ones it has.
 const OVERLAP_SECONDS = 60;
 
-// nostr-tools calls oneose by itself if the relay takes too long to send EOSE. Its usual 4.4 s
-// is too soon on bad Wi-Fi: we'd think we had everything when we didn't. This is longer than
-// the ping in useRelay takes to notice a dead connection.
-const EOSE_TIMEOUT_MS = 60_000;
-
 function addFeedItem(items: Event[], event: Event) {
   if (isCalendarKind(event.kind) && !parseCalendarEvent(event)) return items;
   return upsertFeedItem(items, event);
-}
-
-function subscribeToPosts(
-  relay: Relay,
-  filters: Filter[],
-  handlers: {
-    onevent: (event: Event) => void;
-    oneose: () => void;
-    ontimeout: () => void;
-    onclose?: () => void;
-    onvisibility?: (version: string) => void;
-  },
-) {
-  let active = true;
-  // Expire the request before nostr-tools synthesizes EOSE for a partial page.
-  const timeout = setTimeout(() => {
-    active = false;
-    if (relay.connected) handlers.ontimeout();
-  }, EOSE_TIMEOUT_MS);
-  const subscription = relay.subscribe(filters, {
-    label: handlers.onvisibility ? "chaupal-feed" : undefined,
-    eoseTimeout: EOSE_TIMEOUT_MS + 1000,
-    onevent(event) {
-      if (active) handlers.onevent(event);
-    },
-    oneose() {
-      if (!active || !relay.connected) return;
-      clearTimeout(timeout);
-      handlers.oneose();
-    },
-    onclose() {
-      clearTimeout(timeout);
-      if (active && relay.connected) handlers.onclose?.();
-      active = false;
-    },
-  });
-  if (handlers.onvisibility) {
-    subscription.oncustom = ([kind, , version]) => {
-      if (active && kind === "VISIBILITY" && version) handlers.onvisibility?.(version);
-    };
-  }
-  return () => {
-    active = false;
-    clearTimeout(timeout);
-    subscription.close();
-  };
 }
 
 function currentTag() {
@@ -453,6 +403,7 @@ function PostList({
             >
               <Post
                 event={event}
+                relayUrl={relay.url}
                 profile={profiles[event.pubkey]}
                 handle={handles.get(event.pubkey)}
                 likeCount={likeCount}
