@@ -4,14 +4,22 @@ import type { Handles } from "../lib/handles";
 import { parseProfile, type Profile } from "../lib/posts";
 import { postIdFromLink } from "../lib/post-links";
 import { subscribeToPosts } from "../lib/relay";
+import { useLikes } from "../lib/likes";
 import { Post } from "./Post";
 
-type Props = { code: string; relay: Relay | null; connected: boolean; handles: Handles };
+type Props = {
+  code: string;
+  relay: Relay | null;
+  connected: boolean;
+  handles: Handles;
+  secretKey: Uint8Array | null;
+  backHref: string;
+};
 
 type Result = { relay: Relay; post: Event | null };
 type AuthorProfile = { relay: Relay; pubkey: string; profile: Profile };
 
-export function SharedPost({ code, relay, connected, handles }: Props) {
+export function SharedPost({ code, relay, connected, handles, secretKey, backHref }: Props) {
   const postId = postIdFromLink(code);
   const [result, setResult] = useState<Result | null>(null);
   const [authorProfile, setAuthorProfile] = useState<AuthorProfile | null>(null);
@@ -60,6 +68,7 @@ export function SharedPost({ code, relay, connected, handles }: Props) {
     });
   }, [relay, pubkey, connected]);
 
+  const { likesFor, toggleLike } = useLikes(relay, post ? [post] : [], secretKey);
   const profile =
     authorProfile?.relay === relay && authorProfile.pubkey === pubkey
       ? authorProfile.profile
@@ -68,7 +77,7 @@ export function SharedPost({ code, relay, connected, handles }: Props) {
   return (
     <section aria-label="Shared post">
       <div className="tag-header">
-        <a href={window.location.pathname} className="hashtag" data-post-route>
+        <a href={backHref} className="hashtag" data-post-route>
           ← Back to feed
         </a>
       </div>
@@ -92,7 +101,9 @@ export function SharedPost({ code, relay, connected, handles }: Props) {
               profile={profile}
               handle={handles.get(post.pubkey)}
               relayUrl={relay?.url}
-              showLikes={false}
+              {...likesFor(post)}
+              canLike={Boolean(secretKey) && connected}
+              onLike={toggleLike}
             />
           </div>
         </div>

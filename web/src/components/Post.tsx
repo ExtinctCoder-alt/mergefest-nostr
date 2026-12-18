@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 import type { Event } from "nostr-tools";
 import { formatTime, type Profile } from "../lib/posts";
 import { shortKey } from "../lib/keys";
-import { splitHashtags } from "../lib/hashtags";
 import { postLink } from "../lib/post-links";
+import { TextContent } from "./TextContent";
 
 type Props = {
   event: Event;
@@ -57,7 +57,7 @@ export function Post({
   }, [copyStatus]);
 
   async function copyLink() {
-    if (!link) return;
+    if (!link || copyStatus === "copying") return;
     setCopyStatus("copying");
     try {
       await navigator.clipboard.writeText(link);
@@ -118,17 +118,7 @@ export function Post({
           </time>
         </header>
         {context && <div className="reply-context">{context}</div>}
-        <p className="post-content">
-          {splitHashtags(event.content).map(({ text, tag }, index) =>
-            tag ? (
-              <a key={index} className="hashtag" href={"?tag=" + encodeURIComponent(tag)}>
-                {text}
-              </a>
-            ) : (
-              text
-            ),
-          )}
-        </p>
+        <TextContent content={event.content} />
         <footer className="post-actions">
           {showLikes && (
             <button
@@ -146,13 +136,7 @@ export function Post({
             </button>
           )}
           {link && (
-            <button
-              type="button"
-              className="link"
-              aria-live="polite"
-              disabled={copyStatus === "copying" || copyStatus === "copied"}
-              onClick={copyLink}
-            >
+            <button type="button" className="link" aria-live="polite" onClick={copyLink}>
               {copyStatus === "copied" ? "Copied" : "Copy link"}
             </button>
           )}
