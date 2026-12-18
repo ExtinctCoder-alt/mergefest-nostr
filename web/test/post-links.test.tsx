@@ -91,9 +91,13 @@ describe("post links", () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     setClipboard(writeText);
     render(<Post event={note} relayUrl={RELAY_URL} />);
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Copy link" })));
+    const button = screen.getByRole("button", { name: "Copy link" });
+    button.focus();
+    await act(async () => fireEvent.click(button));
+    expect(button).toHaveFocus();
     expect(writeText).toHaveBeenCalledWith(postLink(note, RELAY_URL));
-    expect(screen.getByRole("button", { name: "Copied" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copied" })).toBeEnabled();
+    expect(button).toHaveFocus();
     act(() => vi.advanceTimersByTime(2000));
     expect(screen.getByRole("button", { name: "Copy link" })).toBeEnabled();
   });
@@ -197,6 +201,7 @@ describe("opening a shared post", () => {
   });
 
   it("returns to the feed with the browser back button after opening a permalink", async () => {
+    window.history.replaceState(null, "", "/?tag=quiz");
     render(<App />);
     const relay = await connect();
     const feed = relay.subscriptions[0];
@@ -208,10 +213,11 @@ describe("opening a shared post", () => {
     expect(permalink.href).toBe(postLink(note, RELAY_URL));
     fireEvent.click(permalink);
     expect(window.location.search).toContain("?post=nevent1");
-    expect(feed.closed).toBe(true);
+    expect(new URLSearchParams(window.location.search).get("tag")).toBe("quiz");
+    expect(feed.closed).toBe(false);
     expect(screen.getByRole("link", { name: /Back to feed/ })).toBeInTheDocument();
     act(() => window.history.back());
-    await waitFor(() => expect(window.location.search).toBe(""));
+    await waitFor(() => expect(window.location.search).toBe("?tag=quiz"));
     await waitFor(() =>
       expect(screen.queryByRole("link", { name: /Back to feed/ })).not.toBeInTheDocument(),
     );
@@ -222,4 +228,42 @@ describe("opening a shared post", () => {
       ),
     ).toBe(true);
   });
+});
+
+it("lets a signed-in member like and unlike a shared post", async () => {
+  saveSecretKey(otherKey);
+  openCode(codeFor(note));
+  const relay = await connect();
+  act(() => {
+    relay.subscriptions[0].onevent(note);
+    relay.subscriptions[0].oneose();
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Like (0)" }));
+  await screen.findByRole("button", { name: "Unlike (1)" });
+  expect(relay.published[0].kind).toBe(7);
+  expect(relay.published[0].tags).toContainEqual(["e", note.id]);
+  fireEvent.click(screen.getByRole("button", { name: "Unlike (1)" }));
+  await screen.findByRole("button", { name: "Like (0)" });
+  expect(relay.published).toHaveLength(1);
+});
+
+it("the feed link uses history minus one and retains the previously loaded posts", async () => {
+  window.history.replaceState(null, "", "/?tag=quiz");
+  render(<App />);
+  const relay = await connect();
+  const feed = relay.subscriptions[0];
+  act(() => {
+    feed.onevent(note);
+    feed.onevent(other);
+    feed.oneose();
+  });
+  fireEvent.click(document.querySelector<HTMLAnchorElement>(".post-permalink")!);
+  const postHistoryLength = window.history.length;
+  fireEvent.click(screen.getByRole("link", { name: /Back to feed/ }));
+  await waitFor(() => expect(window.location.search).toBe("?tag=quiz"));
+  await waitFor(() => expect(screen.queryByRole("link", { name: /Back to feed/ })).toBeNull());
+  expect(screen.getByText(note.content)).toBeVisible();
+  expect(screen.getByText(other.content)).toBeVisible();
+  expect(window.history.length).toBe(postHistoryLength);
+  expect(feed.closed).toBe(false);
 });
