@@ -1,4 +1,4 @@
-import { useEffect, useState, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { Admin } from "./components/Admin";
 import { Composer } from "./components/Composer";
 import { ConnectionStatus } from "./components/ConnectionStatus";
@@ -17,8 +17,24 @@ function currentPostCode() {
 
 export default function App() {
   const [postCode, setPostCode] = useState(currentPostCode);
+  const [visitedFeed, setVisitedFeed] = useState(postCode === null);
+  const scrollToRestore = useRef<number | null>(null);
+  const feedScroll = useRef(0);
+  useLayoutEffect(() => {
+    if (postCode === null && scrollToRestore.current !== null) {
+      window.scrollTo(0, scrollToRestore.current);
+      scrollToRestore.current = null;
+    }
+  }, [postCode]);
   useEffect(() => {
-    const update = () => setPostCode(currentPostCode());
+    const update = () => {
+      const code = currentPostCode();
+      if (code === null) {
+        setVisitedFeed(true);
+        scrollToRestore.current = feedScroll.current;
+      }
+      setPostCode(code);
+    };
     window.addEventListener("popstate", update);
     return () => window.removeEventListener("popstate", update);
   }, []);
@@ -31,8 +47,27 @@ export default function App() {
     if (!link) return;
     event.preventDefault();
     if (link.href === window.location.href) return;
-    window.history.pushState(null, "", link.href);
+    if (postCode !== null && !new URL(link.href).searchParams.has("post")) {
+      if (window.history.state?.chaupalFeed) {
+        window.history.back();
+        return;
+      }
+      window.history.replaceState(null, "", link.href);
+      setVisitedFeed(true);
+      setPostCode(null);
+      return;
+    }
+    const url = new URL(link.href);
+    const tag = new URLSearchParams(window.location.search).get("tag");
+    if (tag) url.searchParams.set("tag", tag);
+    if (postCode === null) {
+      feedScroll.current = window.scrollY;
+      window.history.pushState({ chaupalFeed: window.location.href }, "", url);
+    } else {
+      window.history.replaceState(window.history.state, "", url);
+    }
     setPostCode(currentPostCode());
+    window.scrollTo(0, 0);
   }
 
   const [secretKey, setSecretKey] = useState(loadSecretKey);
@@ -66,6 +101,10 @@ export default function App() {
     setEditingProfile(false);
   }
 
+  const backUrl = new URL(window.location.href);
+  backUrl.searchParams.delete("post");
+  const backHref = window.history.state?.chaupalFeed ?? backUrl.href;
+
   return (
     <div className="app">
       <header className="topbar">
@@ -94,57 +133,64 @@ export default function App() {
 
       <main onClick={navigatePost}>
         {error && <p className="error">{error}</p>}
-        {postCode !== null ? (
+        {postCode !== null && (
           <SharedPost
             key={postCode}
             code={postCode}
             relay={relay}
             connected={status === "connected"}
             handles={handles}
+            secretKey={secretKey}
+            backHref={backHref}
           />
-        ) : secretKey ? (
-          <Admin key={pubkey} secretKey={secretKey} handles={handles}>
-            {relay && (
-              <>
-                {editingProfile && pubkey && (
-                  <EditProfile
-                    key={pubkey}
-                    relay={relay}
-                    secretKey={secretKey}
-                    pubkey={pubkey}
-                    connected={status === "connected"}
-                    onClose={() => setEditingProfile(false)}
-                  />
+        )}
+        {visitedFeed && (
+          <div hidden={postCode !== null}>
+            {secretKey ? (
+              <Admin key={pubkey} secretKey={secretKey} handles={handles}>
+                {relay && (
+                  <>
+                    {editingProfile && pubkey && (
+                      <EditProfile
+                        key={pubkey}
+                        relay={relay}
+                        secretKey={secretKey}
+                        pubkey={pubkey}
+                        connected={status === "connected"}
+                        onClose={() => setEditingProfile(false)}
+                      />
+                    )}
+                    <Composer
+                      key={editingEvent ? editingEvent.id : "new"}
+                      relay={relay}
+                      secretKey={secretKey}
+                      connected={status === "connected"}
+                      canCreateEvents={allowEvents}
+                      editingEvent={editingEvent}
+                      onCancelEdit={() => setEditingEvent(null)}
+                    />
+                    <Feed
+                      relay={relay}
+                      handles={handles}
+                      secretKey={secretKey}
+                      connected={status === "connected"}
+                      currentPubkey={pubkey}
+                      canCreateEvents={allowEvents}
+                      onEditEvent={(ev) => {
+                        setEditingEvent(ev);
+                        window.scrollTo({ top: 0, behavior: "smooth" });
+                      }}
+                    />
+                  </>
                 )}
-                <Composer
-                  key={editingEvent ? editingEvent.id : "new"}
-                  relay={relay}
-                  secretKey={secretKey}
-                  connected={status === "connected"}
-                  canCreateEvents={allowEvents}
-                  editingEvent={editingEvent}
-                  onCancelEdit={() => setEditingEvent(null)}
-                />
-                <Feed
-                  relay={relay}
-                  handles={handles}
-                  secretKey={secretKey}
-                  connected={status === "connected"}
-                  currentPubkey={pubkey}
-                  canCreateEvents={allowEvents}
-                  onEditEvent={(ev) => {
-                    setEditingEvent(ev);
-                    window.scrollTo({ top: 0, behavior: "smooth" });
-                  }}
-                />
+              </Admin>
+            ) : (
+              <>
+                <Join relay={relay} onReady={rememberKey} />
+                {relay && <Feed relay={relay} handles={handles} />}
               </>
             )}
-          </Admin>
-        ) : (
-          <>
-            <Join relay={relay} onReady={rememberKey} />
-            {relay && <Feed relay={relay} handles={handles} />}
-          </>
+          </div>
         )}
       </main>
     </div>
