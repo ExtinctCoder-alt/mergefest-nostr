@@ -24,6 +24,9 @@ type Props = {
   bookmarkedByMe?: boolean;
   canBookmark?: boolean;
   onBookmark?: (post: Event) => Promise<void> | void;
+  canFollow?: boolean;
+  isFollowing?: boolean;
+  onToggleFollow?: (pubkey: string) => Promise<void> | void;
 };
 
 function validHttpsUrl(raw?: string): string | undefined {
@@ -54,7 +57,12 @@ export function Post({
   bookmarkedByMe = false,
   canBookmark = false,
   onBookmark,
+  canFollow = false,
+  isFollowing = false,
+  onToggleFollow,
 }: Props) {
+  const [followingBusy, setFollowingBusy] = useState(false);
+  const [followError, setFollowError] = useState("");
   const [liking, setLiking] = useState(false);
   const [likeError, setLikeError] = useState("");
   const [bookmarking, setBookmarking] = useState(false);
@@ -94,6 +102,19 @@ export function Post({
       setLikeError(err instanceof Error ? err.message : String(err));
     } finally {
       setLiking(false);
+    }
+  }
+
+  async function handleFollow() {
+    if (!onToggleFollow || followingBusy) return;
+    setFollowingBusy(true);
+    setFollowError("");
+    try {
+      await onToggleFollow(event.pubkey);
+    } catch (err) {
+      setFollowError(err instanceof Error ? err.message : "Could not update follow");
+    } finally {
+      setFollowingBusy(false);
     }
   }
 
@@ -140,6 +161,18 @@ export function Post({
             <RelativeTime createdAt={event.created_at} />
           )}
           {expiry && <span className="post-expiry">{expiry}</span>}
+          {canFollow && (
+            <button
+              type="button"
+              className={`follow-button${isFollowing ? " following" : ""}`}
+              aria-label={isFollowing ? "Unfollow" : "Follow"}
+              aria-pressed={isFollowing}
+              disabled={followingBusy}
+              onClick={handleFollow}
+            >
+              {isFollowing ? "Following" : "Follow"}
+            </button>
+          )}
         </header>
         {context && <div className="reply-context">{context}</div>}
         <TextContent content={event.content} />
@@ -182,6 +215,7 @@ export function Post({
           )}
           {children}
           {likeError && <span className="error">{likeError}</span>}
+          {followError && <span className="error">{followError}</span>}
           {bookmarkError && <span className="error">{bookmarkError}</span>}
         </footer>
         {copyStatus === "manual" && link && (
