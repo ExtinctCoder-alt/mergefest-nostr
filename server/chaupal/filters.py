@@ -6,7 +6,124 @@ An event matches a filter if it passes every condition the filter has. A REQ can
 several filters, and an event that matches any one of them is sent.
 """
 
+import re
+import sqlite3
+import threading
+from functools import lru_cache
+
 from .events import fits_sqlite, is_int, is_text
+
+_FORWARD_PREFIX = re.compile(r"^(?:fwd|fw|forwarded)\s*:\s*", re.IGNORECASE)
+_NIP50_EXTENSION = re.compile(
+    r"(?:^|\s)(?:include|domain|language|sentiment|nsfw):[^\s]+", re.IGNORECASE
+)
+_STOPWORDS = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "by",
+        "for",
+        "from",
+        "in",
+        "is",
+        "it",
+        "of",
+        "on",
+        "or",
+        "that",
+        "the",
+        "this",
+        "to",
+        "was",
+        "with",
+    }
+)
+
+# A search uses at most this many of its words.
+MAX_SEARCH_WORDS = 64
+
+# Use SQLite's tokenizers so live matching and the stored FTS index share word boundaries,
+# Unicode handling, and Porter stemming.
+_TOKENIZER_LOCK = threading.Lock()
+_TOKENIZER_DB = sqlite3.connect(":memory:", check_same_thread=False)
+_TOKENIZER_DB.executescript(
+    """
+    CREATE VIRTUAL TABLE raw_tok USING fts5(
+        c, tokenize="unicode61 categories 'L* N* M*'"
+    );
+    CREATE VIRTUAL TABLE raw_tok_v USING fts5vocab(raw_tok, instance);
+    CREATE VIRTUAL TABLE stem_tok USING fts5(
+        c, tokenize="porter unicode61 categories 'L* N* M*'"
+    );
+    CREATE VIRTUAL TABLE stem_tok_v USING fts5vocab(stem_tok, instance);
+    """
+)
+
+
+def fts_tokens(text: str, *, stem: bool = True) -> tuple[str, ...]:
+    """Tokenize text using the same FTS5 tokenizers as the stored search index."""
+    table = "stem_tok" if stem else "raw_tok"
+    vocab = "stem_tok_v" if stem else "raw_tok_v"
+    with _TOKENIZER_LOCK:
+        _TOKENIZER_DB.execute(f"DELETE FROM {table}")
+        _TOKENIZER_DB.execute(f"INSERT INTO {table} VALUES (?)", (text,))
+        rows = _TOKENIZER_DB.execute(f"SELECT term FROM {vocab} ORDER BY offset").fetchall()
+    return tuple(row[0] for row in rows)
+
+
+def normalize_search_text(text: str) -> str:
+    """Strip forwarding prefixes, NIP-50 extension pairs, and extra whitespace."""
+    cleaned = text.strip()
+    while True:
+        updated = _FORWARD_PREFIX.sub("", cleaned).strip()
+        if updated == cleaned:
+            break
+        cleaned = updated
+    return re.sub(r"\s+", " ", _NIP50_EXTENSION.sub(" ", cleaned)).strip()
+
+
+# Only searches are cached. Posts can be 64 KB each, so caching them would use too much memory.
+@lru_cache(maxsize=128)
+def search_query_tokens(text: str) -> tuple[str, ...]:
+    """Return raw FTS terms for MATCH; the indexed Porter tokenizer stems them once."""
+    normalized = normalize_search_text(text)
+    words = [word for word in fts_tokens(normalized, stem=False) if word not in _STOPWORDS]
+    return tuple(dict.fromkeys(words))[:MAX_SEARCH_WORDS]
+
+
+@lru_cache(maxsize=128)
+def search_tokens(text: str) -> tuple[str, ...]:
+    """Extract deduplicated meaningful stemmed tokens for NIP-50 overlap counting."""
+    words = search_query_tokens(text)
+    return tuple(dict.fromkeys(fts_tokens(" ".join(words), stem=True))) if words else ()
+
+
+def required_search_hits(token_count: int) -> int:
+    """Minimum matching tokens required; stricter on short queries."""
+    if token_count <= 0:
+        return 0
+    if token_count <= 2:
+        return token_count
+    if token_count == 3:
+        return 2
+    if token_count == 4:
+        return 3
+    return max(3, (token_count + 1) // 2)
+
+
+def matches_search(query: str, content: str) -> bool:
+    """Return True if content shares enough meaningful FTS5 tokens with query."""
+    tokens = search_tokens(query)
+    if not tokens:
+        return False
+    content_tokens = set(fts_tokens(content, stem=True))
+    hits = sum(token in content_tokens for token in tokens)
+    return hits >= required_search_hits(len(tokens))
 
 
 def check_filter(filter_: object) -> str | None:
@@ -27,6 +144,9 @@ def check_filter(filter_: object) -> str | None:
                 return f"{key} must be a number of 0 or more"
             if not fits_sqlite(value):
                 return f"{key} is too big"
+        elif key == "search":
+            if not is_text(value):
+                return "search must be a string"
         elif _is_tag_key(key):
             if not isinstance(value, list) or not all(is_text(v) for v in value):
                 return f"{key} must be a list of strings"
@@ -45,6 +165,8 @@ def matches(filter_: dict, event: dict) -> bool:
     if "since" in filter_ and event["created_at"] < filter_["since"]:
         return False
     if "until" in filter_ and event["created_at"] > filter_["until"]:
+        return False
+    if "search" in filter_ and not matches_search(filter_["search"], event.get("content", "")):
         return False
     for key, wanted in filter_.items():
         if _is_tag_key(key):
