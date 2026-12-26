@@ -407,6 +407,7 @@ export default function App() {
                                 <Feed
                                   relay={relay}
                                   handles={handles}
+                                  reactionsPaused={postCode !== null}
                                   secretKey={secretKey}
                                   connected={canPost}
                                   publishPost={publishPost}
@@ -430,7 +431,9 @@ export default function App() {
                 ) : (
                   <>
                     <Join relay={relay} onReady={rememberKey} />
-                    {relay && <Feed relay={relay} handles={handles} />}
+                    {relay && (
+                      <Feed relay={relay} handles={handles} reactionsPaused={postCode !== null} />
+                    )}
                   </>
                 )}
               </div>
