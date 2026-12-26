@@ -79,7 +79,7 @@ describe("VerifyClaim", () => {
     expect(
       await screen.findByText("Exact text match — signed by @maths-dept (department)"),
     ).toBeInTheDocument();
-    expect(screen.getByText("department")).toBeInTheDocument();
+    expect(screen.getByText("Signed by @maths-dept (department)")).toBeInTheDocument();
   });
 
   it("shows all exact signers and still surfaces related department denial", async () => {
@@ -226,5 +226,22 @@ describe("VerifyClaim", () => {
     );
     expect(screen.getByText(/Offline — couldn't check right now/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Check" })).toBeDisabled();
+  });
+
+  it.each([
+    ["a student", MEERA_KEY, "verify-result--near"],
+    ["a department", DEPT_KEY, "verify-result--exact"],
+  ])("colours an exact copy signed by %s accordingly", async (_who, pubkey, className) => {
+    const user = userEvent.setup();
+    const post = { ...deptDenial, pubkey };
+    render(
+      <VerifyClaim relay={fakeRelay([post])} handles={handles} roles={roles} connected={true} />,
+    );
+
+    await user.type(screen.getByLabelText("Forwarded message to check"), post.content);
+    await user.click(screen.getByRole("button", { name: "Check" }));
+
+    const heading = await screen.findByText(/^Exact text match/);
+    expect(heading.closest(".verify-result")).toHaveClass(className);
   });
 });

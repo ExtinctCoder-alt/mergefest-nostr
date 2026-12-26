@@ -252,34 +252,9 @@ label textarea {
 }
 
 .verify-signer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 16px 0;
   font-size: 0.85rem;
+  padding: 8px 16px 0;
   color: var(--muted);
-}
-
-.verify-signer strong {
-  color: var(--text);
-}
-
-.role-badge {
-  font-size: 0.75rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
-  padding: 2px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--bg);
-  color: var(--text);
-}
-
-.role-badge--department {
-  color: var(--tick);
-  border-color: color-mix(in srgb, var(--tick) 45%, var(--border));
 }
 
 .join h2 {

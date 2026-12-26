@@ -61,15 +61,9 @@ export function VerifyClaim({ relay, handles, roles, connected }: Props) {
       <div className="verify-matches">
         {events.map((match) => {
           const handle = handles.get(match.pubkey);
-          const role = roles.get(match.pubkey);
           return (
             <div key={match.id} className="verify-match">
-              <div className="verify-signer">
-                <span>
-                  Signed by <strong>{handle ? `@${handle}` : shortKey(match.pubkey)}</strong>
-                </span>
-                {role && <span className={`role-badge role-badge--${role}`}>{role}</span>}
-              </div>
+              <div className="verify-signer">Signed by {signerLabel(match.pubkey)}</div>
               <Post event={match} handle={handle} />
             </div>
           );
@@ -78,6 +72,9 @@ export function VerifyClaim({ relay, handles, roles, connected }: Props) {
     );
   }
 
+  // A copy signed by a student or a club must not look like confirmation.
+  const departmentExact =
+    result?.exact.some((event) => roles.get(event.pubkey) === "department") ?? false;
   const hasNonDepartmentExact =
     result?.exact.some((event) => roles.get(event.pubkey) !== "department") ?? false;
 
@@ -133,7 +130,10 @@ export function VerifyClaim({ relay, handles, roles, connected }: Props) {
       )}
 
       {result && result.status === "exact" && (
-        <div className="verify-result verify-result--exact" role="status">
+        <div
+          className={`verify-result verify-result--${departmentExact ? "exact" : "near"}`}
+          role="status"
+        >
           <strong>
             {result.exact.length === 1
               ? `Exact text match — signed by ${signerLabel(result.exact[0].pubkey)}`
