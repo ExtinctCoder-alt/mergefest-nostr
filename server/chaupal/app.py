@@ -105,10 +105,13 @@ def create_app(
 
     @app.get("/api/polls/{poll_id}/results")
     async def poll_results(poll_id: str, pubkey: str | None = None):
-        poll = store.poll(poll_id)
-        if poll is None:
+        def count():
+            poll = store.poll(poll_id)
+            return None if poll is None else poll.results(store.poll_votes(poll_id), pubkey)
+
+        results = await store.read(count)
+        if results is None:
             raise HTTPException(404, "unknown poll")
-        results = poll.results(store.poll_votes(poll_id), pubkey)
         return JSONResponse(results, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/members")

@@ -429,6 +429,29 @@ def test_posts_made_while_a_snapshot_runs_arrive_exactly_once(
         assert receive(reader) == ["EOSE", "after"]
 
 
+def test_live_events_arrive_while_pruning_waits_for_the_write_lock(
+    client, member_key, store, monkeypatch
+):
+    pruning, finish = threading.Event(), threading.Event()
+
+    def waiting_prune():
+        pruning.set()
+        finish.wait(3)  # as long as a busy database could hold it up
+
+    monkeypatch.setattr(store, "prune_feed", waiting_prune)
+    monkeypatch.setattr("chaupal.relay.FEED_PRUNE_SECONDS", 0)
+    event = sign_event(member_key, 1, "from another process")
+    with client.websocket_connect("/") as ws:
+        send(ws, "REQ", "feed", {})
+        assert receive(ws) == ["EOSE", "feed"]
+        assert pruning.wait(2)
+        started = time.monotonic()
+        store.add_event(event)
+        assert receive(ws) == ["EVENT", "feed", event]
+        assert time.monotonic() - started < 1
+        finish.set()
+
+
 def test_failed_req_answers_with_closed_and_keeps_other_subscriptions(
     client, member_key, store, monkeypatch, caplog
 ):

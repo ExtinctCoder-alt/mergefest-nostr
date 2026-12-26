@@ -604,6 +604,7 @@ class Relay:
         """Send new feed rows to this loop's clients, in order, until they've all gone."""
         seen = self.store.latest_seq()
         pruned_at = time.monotonic()
+        pruning: asyncio.Task | None = None
         waker = self.wakers[loop]
         while True:
             with suppress(asyncio.TimeoutError):
@@ -627,13 +628,22 @@ class Relay:
                     # Let the writers send it before the next one, so a burst doesn't fill
                     # every queue at once and drop healthy clients.
                     await asyncio.sleep(0)
-                if time.monotonic() - pruned_at > FEED_PRUNE_SECONDS:
+                if time.monotonic() - pruned_at > FEED_PRUNE_SECONDS and (
+                    pruning is None or pruning.done()
+                ):
                     pruned_at = time.monotonic()
-                    await self.store.write(self.store.prune_feed)
+                    # Not awaited: it can wait for the write lock, and nothing is sent meanwhile.
+                    pruning = asyncio.create_task(self.prune_feed())
             except Exception:
                 # Most likely the database was busy for too long. Try again next time,
                 # from the same place, so nothing is skipped.
                 log.exception("couldn't read the feed")
+
+    async def prune_feed(self) -> None:
+        try:
+            await self.store.write(self.store.prune_feed)
+        except Exception:
+            log.exception("couldn't prune the feed")  # tried again next time
 
     @property
     def visibility_version(self) -> str:
