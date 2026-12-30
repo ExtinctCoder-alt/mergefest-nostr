@@ -248,13 +248,16 @@ class Relay:
         """Look after one connection until it ends. Its two tasks never outlive this call."""
         await websocket.accept()
         client = Client(websocket, self.settings.max_queue)
+        if client.loop not in self.readers:
+            # Read the feed position before any REQ can take its snapshot, so a row saved
+            # after that snapshot is newer than it.
+            seen = self.store.latest_seq()
+            self.wakers[client.loop] = asyncio.Event()
+            self.readers[client.loop] = asyncio.create_task(self.read_feed(client.loop, seen))
         reader = asyncio.create_task(self.read(client))
         client.writer = asyncio.create_task(client.write())
         tasks = (reader, client.writer)
         self.clients.add(client)
-        if client.loop not in self.readers:
-            self.wakers[client.loop] = asyncio.Event()
-            self.readers[client.loop] = asyncio.create_task(self.read_feed(client.loop))
         try:
             # The reader ends when the client disconnects, the writer when it can't be sent to
             # any more or drop() stopped it.
@@ -600,9 +603,8 @@ class Relay:
         if waker:
             waker.set()
 
-    async def read_feed(self, loop: asyncio.AbstractEventLoop) -> None:
+    async def read_feed(self, loop: asyncio.AbstractEventLoop, seen: int) -> None:
         """Send new feed rows to this loop's clients, in order, until they've all gone."""
-        seen = self.store.latest_seq()
         pruned_at = time.monotonic()
         pruning: asyncio.Task | None = None
         waker = self.wakers[loop]
