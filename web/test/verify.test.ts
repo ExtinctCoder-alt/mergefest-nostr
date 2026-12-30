@@ -92,7 +92,11 @@ describe("verifyClaim", () => {
 
     await verifyClaim(relay, "Fwd: Mid-sem postponed", ["dept"]);
 
-    const search = { kinds: [1], search: "Mid-sem postponed", limit: 20 };
+    const search = {
+      kinds: [1, 1068, 31922, 31923, 30023],
+      search: "Mid-sem postponed",
+      limit: 20,
+    };
     expect(asked).toEqual([search, { ...search, authors: ["dept"] }]);
   });
 });

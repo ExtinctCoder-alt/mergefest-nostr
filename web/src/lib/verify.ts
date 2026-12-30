@@ -1,4 +1,5 @@
 import type { Event, Filter, Relay } from "nostr-tools";
+import { FEED_KINDS } from "./events";
 
 export type VerificationResult = {
   status: "exact" | "near" | "none" | "empty";
@@ -61,7 +62,7 @@ export function verifyClaim(
     return Promise.reject(new Error("Relay is offline — couldn't check this message."));
   }
 
-  const search: Filter = { kinds: [1], search: normalizeForwardedText(query), limit: 20 };
+  const search: Filter = { kinds: FEED_KINDS, search: normalizeForwardedText(query), limit: 20 };
   const filters = officials.length ? [search, { ...search, authors: officials }] : [search];
 
   return new Promise((resolve, reject) => {

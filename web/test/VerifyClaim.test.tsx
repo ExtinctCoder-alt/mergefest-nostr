@@ -62,6 +62,37 @@ describe("VerifyClaim", () => {
     sig: "0".repeat(128),
   };
 
+  it("finds a long notice whose text is pasted", async () => {
+    const user = userEvent.setup();
+    const notice: Event = {
+      ...deptDenial,
+      id: "7".repeat(64),
+      kind: 30023,
+      tags: [
+        ["d", "library-hours"],
+        ["title", "Library hours"],
+      ],
+      content: "The central library stays open all night during the mid-semester exams.",
+    };
+    const relay = {
+      connected: true,
+      // Like a relay, only send what a filter's kinds ask for.
+      subscribe(filters: Filter[], callbacks: Parameters<Relay["subscribe"]>[1]) {
+        queueMicrotask(() => {
+          if (filters.some((f) => f.kinds?.includes(notice.kind))) callbacks.onevent?.(notice);
+          callbacks.oneose?.();
+        });
+        return { close() {} };
+      },
+    } as unknown as Relay;
+    render(<VerifyClaim relay={relay} handles={handles} roles={roles} connected={true} />);
+
+    await user.type(screen.getByRole("textbox"), notice.content);
+    await user.click(screen.getByRole("button", { name: "Check" }));
+
+    expect(await screen.findByText(/Exact text match/)).toHaveTextContent("@maths-dept");
+  });
+
   it("shows handle and role for a department exact match without saying official", async () => {
     const user = userEvent.setup();
     render(

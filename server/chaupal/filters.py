@@ -116,12 +116,18 @@ def required_search_hits(token_count: int) -> int:
     return max(3, (token_count + 1) // 2)
 
 
+# One entry: broadcast() checks one post against every filter before it takes the next.
+@lru_cache(maxsize=1)
+def _content_tokens(content: str) -> frozenset[str]:
+    return frozenset(fts_tokens(content, stem=True))
+
+
 def matches_search(query: str, content: str) -> bool:
     """Return True if content shares enough meaningful FTS5 tokens with query."""
     tokens = search_tokens(query)
     if not tokens:
         return False
-    content_tokens = set(fts_tokens(content, stem=True))
+    content_tokens = _content_tokens(content)
     hits = sum(token in content_tokens for token in tokens)
     return hits >= required_search_hits(len(tokens))
 

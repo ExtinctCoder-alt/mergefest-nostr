@@ -1,4 +1,5 @@
-from chaupal.filters import check_filter, matches
+from chaupal import filters
+from chaupal.filters import check_filter, matches, matches_any
 
 EVENT = {
     "id": "1" * 64,
@@ -91,3 +92,19 @@ def test_search_filter_matching():
     # Text with no searchable words must never match.
     for empty in ("", "   ", "???", "...", "Fwd:   ", "the and of", "🔥🎉"):
         assert not matches({"search": empty}, quiz_post)
+
+
+def test_a_post_is_tokenized_once_for_all_search_filters(monkeypatch):
+    post = {**EVENT, "content": "The library stays open all night during mid-sems"}
+    split = []
+    real = filters.fts_tokens
+
+    def counting(text, **options):
+        split.append(text)
+        return real(text, **options)
+
+    monkeypatch.setattr(filters, "fts_tokens", counting)
+
+    for number in range(20):
+        assert not matches_any([{"search": f"hostel mess menu {number}"}] * 10, post)
+    assert split.count(post["content"]) == 1
