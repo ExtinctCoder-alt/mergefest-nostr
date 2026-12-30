@@ -93,7 +93,8 @@ describe("checking a long notice", () => {
     await show(await hashFor(short));
 
     expect(heading()).toHaveTextContent("✓ Real");
-    expect(await screen.findByText("8 pm")).toContainHTML("8 pm");
+    // The first test to need the Markdown chunk waits for it to load, which takes longer on a busy machine.
+    expect(await screen.findByText("8 pm", {}, { timeout: 5000 })).toContainHTML("8 pm");
     expect(screen.getByRole("heading", { name: "Mess timings" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Dinner" })).toBeInTheDocument();
   });
