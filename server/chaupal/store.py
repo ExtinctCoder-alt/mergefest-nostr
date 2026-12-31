@@ -16,6 +16,7 @@ from contextlib import closing, nullcontext
 from pathlib import Path
 
 from . import registrations
+from .communities import APPROVAL_KIND, COMMUNITY_POST_KIND
 from .events import HEX_64, MAX_INT, MIN_INT, is_int, is_text, parse_expiration
 from .filters import (
     SEARCHABLE_KINDS,
@@ -30,7 +31,7 @@ from .signin import SIGN_IN_SECONDS
 
 COUNT_TIMEOUT_SECONDS = 0.25
 SEARCH_TIMEOUT_SECONDS = 0.25
-ID_MODERATED_KINDS = (1, POLL)
+ID_MODERATED_KINDS = (1, POLL, COMMUNITY_POST_KIND)
 REPORT_KIND = 1984
 DELETION_KIND = 5
 REPORT_TYPES = {"nudity", "malware", "profanity", "illegal", "spam", "impersonation", "other"}
@@ -40,6 +41,10 @@ SLOT_KINDS = (0, 30023, 31922, 31923)
 _HIDDEN_SLOT = (
     "EXISTS (SELECT 1 FROM hidden_slots h WHERE h.pubkey = events.pubkey"
     " AND h.kind = events.kind AND h.key = events.replacement_key)"
+)
+_HIDDEN_APPROVAL = (
+    "events.kind = ? AND EXISTS (SELECT 1 FROM event_tags t"
+    " JOIN hidden_posts h ON h.id = t.value WHERE t.event_id = events.id AND t.letter = 'e')"
 )
 
 ROLES = ("student", "club", "bhawan", "department")
@@ -620,6 +625,22 @@ class Store:
         row = self.db.execute("SELECT 1 FROM events WHERE id = ?", (event_id,)).fetchone()
         return row is not None
 
+    def event_by_id(self, event_id: str) -> dict | None:
+        row = self.db.execute(
+            "SELECT raw FROM events WHERE id = ? AND (expires_at IS NULL OR expires_at > ?)",
+            (event_id, self.now()),
+        ).fetchone()
+        return json.loads(row["raw"]) if row else None
+
+    def addressable_event(self, kind: int, pubkey: str, d: str) -> dict | None:
+        row = self.db.execute(
+            "SELECT raw FROM events WHERE pubkey = ? AND kind = ? AND replacement_key = ? "
+            "AND (expires_at IS NULL OR expires_at > ?) "
+            "ORDER BY created_at DESC, id ASC LIMIT 1",
+            (pubkey, kind, d, self.now()),
+        ).fetchone()
+        return json.loads(row["raw"]) if row else None
+
     def query(self, filters: list[dict], max_limit: int) -> list[dict]:
         """Events matching any of the filters: best search matches first, then newest."""
         found: dict[str, tuple[float, dict]] = {}
@@ -664,10 +685,12 @@ class Store:
             # Hidden replaceable events, by slot. Every query path uses this clause,
             # including the one that starts from the tag index.
             f"NOT {_HIDDEN_SLOT}",
+            # Approvals (4550) carry the post in content, so suppress them if the post is hidden.
+            f"NOT ({_HIDDEN_APPROVAL})",
         ]
         # Expired events must not consume a slot in any branch of the query.
         where.append("(expires_at IS NULL OR expires_at > ?)")
-        params = [REPORT_KIND, self.now()]
+        params = [REPORT_KIND, APPROVAL_KIND, self.now()]
         for field, column in (
             ("ids", "events.id"),
             ("authors", "events.pubkey"),
@@ -995,6 +1018,11 @@ class Store:
             return self.is_hidden(event["id"])
         if event["kind"] in SLOT_KINDS:
             return self._slot_hidden(event["pubkey"], event["kind"], _replacement_key(event))
+        if event["kind"] == APPROVAL_KIND:
+            for tag in event["tags"]:
+                if len(tag) >= 2 and tag[0] == "e" and self.is_hidden(tag[1]):
+                    return True
+            return False
         return False
 
     def _slot_hidden(self, pubkey: str, kind: int, key: str) -> bool:
