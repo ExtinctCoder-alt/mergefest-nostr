@@ -17,12 +17,19 @@ from pathlib import Path
 
 from . import registrations
 from .events import HEX_64, MAX_INT, MIN_INT, is_int, is_text, parse_expiration
-from .filters import is_tag_letter, required_search_hits, search_query_tokens, search_tokens
+from .filters import (
+    SEARCHABLE_KINDS,
+    is_tag_letter,
+    required_search_hits,
+    search_query_tokens,
+    search_tokens,
+)
 from .handles import lookalike
 from .polls import POLL, VOTE, Poll
 from .signin import SIGN_IN_SECONDS
 
 COUNT_TIMEOUT_SECONDS = 0.25
+SEARCH_TIMEOUT_SECONDS = 0.25
 ID_MODERATED_KINDS = (1, POLL)
 REPORT_KIND = 1984
 DELETION_KIND = 5
@@ -58,20 +65,13 @@ CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS events_fts_vocab USING fts5vocab(events_fts, instance);
 
-CREATE TRIGGER IF NOT EXISTS events_ai AFTER INSERT ON events BEGIN
-    INSERT INTO events_fts (id, content)
-    VALUES (new.id, COALESCE(json_extract(new.raw, '$.content'), ''));
-END;
-
-CREATE TRIGGER IF NOT EXISTS events_ad AFTER DELETE ON events BEGIN
-    DELETE FROM events_fts WHERE id = old.id;
-END;
-
-CREATE TRIGGER IF NOT EXISTS events_au AFTER UPDATE OF id, raw ON events BEGIN
-    DELETE FROM events_fts WHERE id = old.id;
-    INSERT INTO events_fts (id, content)
-    VALUES (new.id, COALESCE(json_extract(new.raw, '$.content'), ''));
-END;
+-- A number for each searchable post, used as its rowid in events_fts so that SQLite can
+-- find the entry without reading the whole index. The rowid of events can't be used: the
+-- table has a text primary key, so VACUUM may renumber it.
+CREATE TABLE IF NOT EXISTS search_rows (
+    number INTEGER PRIMARY KEY,
+    event_id TEXT NOT NULL UNIQUE
+);
 
 CREATE TABLE IF NOT EXISTS hidden_posts (id TEXT PRIMARY KEY);
 -- Reasons stay on this server, outside public events and peer snapshots.
@@ -237,6 +237,27 @@ def _expires_at(event: dict) -> int | None:
     return None if expiration is None else max(MIN_INT, min(expiration, MAX_INT))
 
 
+# Keep events_fts in step with the searchable posts in events.
+_SEARCH_KINDS = ", ".join(str(kind) for kind in SEARCHABLE_KINDS)
+_ADD_TO_SEARCH = f"""
+    INSERT INTO search_rows (event_id) SELECT new.id WHERE new.kind IN ({_SEARCH_KINDS});
+    INSERT INTO events_fts (rowid, id, content)
+    SELECT number, event_id, COALESCE(json_extract(new.raw, '$.content'), '')
+    FROM search_rows WHERE event_id = new.id;
+"""
+_REMOVE_FROM_SEARCH = """
+    DELETE FROM events_fts
+    WHERE rowid = (SELECT number FROM search_rows WHERE event_id = old.id);
+    DELETE FROM search_rows WHERE event_id = old.id;
+"""
+SEARCH_TRIGGERS = {
+    "events_ai": f"AFTER INSERT ON events BEGIN {_ADD_TO_SEARCH} END",
+    "events_ad": f"AFTER DELETE ON events BEGIN {_REMOVE_FROM_SEARCH} END",
+    "events_au": f"AFTER UPDATE OF id, raw ON events BEGIN {_REMOVE_FROM_SEARCH}"
+    f" {_ADD_TO_SEARCH} END",
+}
+
+
 class Store:
     def __init__(self, path: str, now: Callable[[], float] | None = None):
         self.path = path
@@ -258,7 +279,7 @@ class Store:
             self._index_tags()
             self._backfill_expirations()
             self._index_trending_tags()
-            self._backfill_fts()
+            self._index_search()
             with self.db:
                 self.db.execute(
                     "INSERT OR IGNORE INTO relay_state VALUES ('visibility', ?)",
@@ -278,14 +299,6 @@ class Store:
                 if "locked" not in str(error) or attempt == WAL_TRIES - 1:
                     raise
                 time.sleep(WAL_RETRY_SECONDS)
-
-    def _backfill_fts(self) -> None:
-        with self.db:
-            self.db.execute(
-                "INSERT INTO events_fts (id, content) "
-                "SELECT id, COALESCE(json_extract(raw, '$.content'), '') FROM events "
-                "WHERE id NOT IN (SELECT id FROM events_fts)"
-            )
 
     def _index_replacements(self) -> None:
         with self.db:
@@ -362,6 +375,29 @@ class Store:
                 " ON event_tags (letter, tagged_at DESC, value, event_id)"
             )
             self.db.execute("PRAGMA user_version = 4")
+
+    def _index_search(self) -> None:
+        """Rebuild the search index once, with only searchable posts, keyed by search_rows."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.db.execute("PRAGMA user_version").fetchone()[0] >= 5:
+                return
+            for name in SEARCH_TRIGGERS:
+                self.db.execute(f"DROP TRIGGER IF EXISTS {name}")
+            self.db.execute("DELETE FROM events_fts")
+            self.db.execute("DELETE FROM search_rows")
+            self.db.execute(
+                f"INSERT INTO search_rows (event_id) SELECT id FROM events"
+                f" WHERE kind IN ({_SEARCH_KINDS})"
+            )
+            self.db.execute(
+                "INSERT INTO events_fts (rowid, id, content) "
+                "SELECT number, events.id, COALESCE(json_extract(raw, '$.content'), '') "
+                "FROM search_rows JOIN events ON events.id = search_rows.event_id"
+            )
+            for name, body in SEARCH_TRIGGERS.items():
+                self.db.execute(f"CREATE TRIGGER {name} {body}")
+            self.db.execute("PRAGMA user_version = 5")
 
     def _insert_tags(self, event: dict) -> None:
         self.db.executemany(
@@ -587,8 +623,18 @@ class Store:
     def query(self, filters: list[dict], max_limit: int) -> list[dict]:
         """Events matching any of the filters: best search matches first, then newest."""
         found: dict[str, tuple[float, dict]] = {}
+        # Searches run on the caller's thread, so all of them together get one time limit.
+        deadline = time.monotonic() + SEARCH_TIMEOUT_SECONDS
         for filter_ in filters:
-            for row in self._query_rows(self.db, filter_, max_limit):
+            if "search" in filter_:
+                rows = self._before(
+                    self.db,
+                    deadline,
+                    lambda f=filter_: self._query_rows(self.db, f, max_limit).fetchall(),
+                )
+            else:
+                rows = self._query_rows(self.db, filter_, max_limit)
+            for row in rows:
                 event = json.loads(row["raw"])
                 # bm25 is below 0 for a search result, and lower is a better match.
                 rank = row["rank"] if "search" in filter_ else 0.0
@@ -736,10 +782,11 @@ class Store:
             return self._run_count(reader, sql, params, deadline)
 
     @staticmethod
-    def _run_count(db: sqlite3.Connection, sql: str, params: list, deadline: float) -> int:
+    def _before(db: sqlite3.Connection, deadline: float, run: Callable):
+        """Return run(), or raise TimeoutError if it isn't done by the deadline."""
         try:
             db.set_progress_handler(lambda: time.monotonic() >= deadline, 1000)
-            result = db.execute(sql, params).fetchone()[0]
+            result = run()
             if time.monotonic() >= deadline:
                 raise TimeoutError
             return result
@@ -749,6 +796,9 @@ class Store:
             raise
         finally:
             db.set_progress_handler(None, 0)
+
+    def _run_count(self, db: sqlite3.Connection, sql: str, params: list, deadline: float) -> int:
+        return self._before(db, deadline, lambda: db.execute(sql, params).fetchone()[0])
 
     def negentropy_items(self, filter_: dict, max_scan: int) -> list[tuple[int, bytes]]:
         items = []

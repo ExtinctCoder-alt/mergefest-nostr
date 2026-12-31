@@ -44,6 +44,11 @@ _STOPWORDS = frozenset(
     }
 )
 
+# The kinds the feed shows. Only their text is indexed, so a search finds nothing else.
+SEARCHABLE_KINDS = (1, 1068, 30023, 31922, 31923)
+MAX_SEARCH_CHARS = 1000
+# Each search filter is a separate query on the event loop.
+MAX_SEARCH_FILTERS = 2
 # A search uses at most this many of its words.
 MAX_SEARCH_WORDS = 64
 
@@ -122,9 +127,22 @@ def _content_tokens(content: str) -> frozenset[str]:
     return frozenset(fts_tokens(content, stem=True))
 
 
-def matches_search(query: str, content: str) -> bool:
+class SearchFilter(dict):
+    """A search filter with its words already split, so live matching doesn't redo it."""
+
+    def __init__(self, filter_: dict):
+        super().__init__(filter_)
+        self.tokens = search_tokens(filter_["search"])
+
+
+def prepare_filter(filter_: dict) -> dict:
+    return SearchFilter(filter_) if "search" in filter_ else filter_
+
+
+def matches_search(query: str, content: str, tokens: tuple[str, ...] | None = None) -> bool:
     """Return True if content shares enough meaningful FTS5 tokens with query."""
-    tokens = search_tokens(query)
+    if tokens is None:
+        tokens = search_tokens(query)
     if not tokens:
         return False
     content_tokens = _content_tokens(content)
@@ -153,6 +171,8 @@ def check_filter(filter_: object) -> str | None:
         elif key == "search":
             if not is_text(value):
                 return "search must be a string"
+            if len(value) > MAX_SEARCH_CHARS:
+                return f"search must be at most {MAX_SEARCH_CHARS} characters"
         elif _is_tag_key(key):
             if not isinstance(value, list) or not all(is_text(v) for v in value):
                 return f"{key} must be a list of strings"
@@ -172,8 +192,12 @@ def matches(filter_: dict, event: dict) -> bool:
         return False
     if "until" in filter_ and event["created_at"] > filter_["until"]:
         return False
-    if "search" in filter_ and not matches_search(filter_["search"], event.get("content", "")):
-        return False
+    if "search" in filter_:
+        if event["kind"] not in SEARCHABLE_KINDS:
+            return False
+        tokens = getattr(filter_, "tokens", None)
+        if not matches_search(filter_["search"], event.get("content", ""), tokens):
+            return False
     for key, wanted in filter_.items():
         if _is_tag_key(key):
             letter = key[1]

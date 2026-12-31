@@ -36,18 +36,18 @@ describe("groupMatches", () => {
   const denial = makeEvent("3".repeat(64), "The mid-sem schedule is unchanged.", "c".repeat(64));
   const fake = "Maths mid-sem postponed to Monday. Official.";
 
-  it("keeps related posts next to exact copies and lists every copy", () => {
+  it("keeps related posts next to exact copies and lists every copy", async () => {
     const repostA = makeEvent("1".repeat(64), fake, "a".repeat(64));
     const repostB = makeEvent("2".repeat(64), `fwd:  ${fake.toUpperCase()}`, "b".repeat(64));
 
-    const result = groupMatches(`Fwd: ${fake}`, [repostA, repostB, denial]);
+    const result = await groupMatches(`Fwd: ${fake}`, [repostA, repostB, denial]);
 
-    expect(result).toEqual({ status: "exact", exact: [repostA, repostB], near: [denial] });
+    expect(result).toEqual({ exact: [repostA, repostB], near: [denial] });
   });
 
-  it("says near when only the wording differs, and none when the relay found nothing", () => {
-    expect(groupMatches(fake, [denial])).toEqual({ status: "near", exact: [], near: [denial] });
-    expect(groupMatches(fake, [])).toEqual({ status: "none", exact: [], near: [] });
+  it("says near when only the wording differs, and nothing when the relay found nothing", async () => {
+    expect(await groupMatches(fake, [denial])).toEqual({ exact: [], near: [denial] });
+    expect(await groupMatches(fake, [])).toEqual({ exact: [], near: [] });
   });
 });
 

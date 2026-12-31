@@ -108,3 +108,25 @@ def test_a_post_is_tokenized_once_for_all_search_filters(monkeypatch):
     for number in range(20):
         assert not matches_any([{"search": f"hostel mess menu {number}"}] * 10, post)
     assert split.count(post["content"]) == 1
+
+
+def test_open_searches_are_split_once_however_many_there_are(monkeypatch):
+    searches = [filters.prepare_filter({"search": f"hostel mess menu {n}"}) for n in range(300)]
+    split = []
+    real = filters.fts_tokens
+
+    def counting(text, **options):
+        split.append(text)
+        return real(text, **options)
+
+    monkeypatch.setattr(filters, "fts_tokens", counting)
+
+    assert not matches_any(searches, {**EVENT, "content": "The library is open tonight"})
+    assert split == ["The library is open tonight"]
+
+
+def test_searches_have_a_length_limit_and_only_match_searchable_kinds():
+    assert check_filter({"search": "a" * 1000}) is None
+    assert check_filter({"search": "a" * 1001})
+    assert matches({"search": "quiz friday"}, EVENT)
+    assert not matches({"search": "quiz friday"}, {**EVENT, "kind": 0})

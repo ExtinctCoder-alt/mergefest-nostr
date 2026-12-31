@@ -3,6 +3,7 @@ import time
 
 import pytest
 
+from chaupal import store as store_module
 from chaupal.events import public_key, sign_event
 
 
@@ -669,17 +670,17 @@ def test_nip50_search_stems_query_terms_once(client, member_key, store):
 def test_nip50_search_index_tracks_replacements_deletions_and_hidden_posts(
     client, member_key, store
 ):
-    old = sign_event(member_key, 10000, "old alpha notice", created_at=100)
-    new = sign_event(member_key, 10000, "new beta notice", created_at=200)
+    old = sign_event(member_key, 30023, "old alpha notice", [["d", "n"]], created_at=100)
+    new = sign_event(member_key, 30023, "new beta notice", [["d", "n"]], created_at=200)
     store.add_event(old)
     store.add_event(new)
     astro = sign_event(member_key, 1, "Astronomy session on the roof at 9 pm.", created_at=2000)
     store.add_event(astro)
 
     with client.websocket_connect("/") as ws:
-        send(ws, "REQ", "old", {"kinds": [10000], "search": "alpha"})
+        send(ws, "REQ", "old", {"kinds": [30023], "search": "alpha"})
         assert receive(ws) == ["EOSE", "old"]
-        send(ws, "REQ", "new", {"kinds": [10000], "search": "beta"})
+        send(ws, "REQ", "new", {"kinds": [30023], "search": "beta"})
         assert receive(ws) == ["EVENT", "new", new]
         assert receive(ws) == ["EOSE", "new"]
 
@@ -695,3 +696,27 @@ def test_nip50_search_index_tracks_replacements_deletions_and_hidden_posts(
             store.db.execute("DELETE FROM events WHERE id = ?", (astro["id"],))
         send(ws, "REQ", "deleted", {"kinds": [1], "search": "astronomy roof"})
         assert receive(ws) == ["EOSE", "deleted"]
+
+
+def test_a_slow_search_is_stopped_and_the_connection_still_works(
+    client, member_key, store, monkeypatch
+):
+    post = sign_event(member_key, 1, "quiz at 6")
+    store.add_event(post)
+    monkeypatch.setattr(store_module, "SEARCH_TIMEOUT_SECONDS", 0)
+    with client.websocket_connect("/") as ws:
+        send(ws, "REQ", "slow", {"search": "quiz"})
+        assert receive(ws)[:2] == ["CLOSED", "slow"]
+        send(ws, "REQ", "plain", {})
+        assert receive(ws) == ["EVENT", "plain", post]
+
+
+def test_one_req_can_hold_two_searches(client):
+    search = {"search": "quiz"}
+    with client.websocket_connect("/") as ws:
+        send(ws, "REQ", "two", search, search)
+        assert receive(ws) == ["EOSE", "two"]
+        send(ws, "REQ", "three", search, search, search)
+        assert receive(ws)[:2] == ["CLOSED", "three"]
+        send(ws, "COUNT", "count", search, search, search)
+        assert receive(ws)[:2] == ["CLOSED", "count"]

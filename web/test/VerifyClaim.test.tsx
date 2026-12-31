@@ -1,9 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { finalizeEvent, generateSecretKey, nip19 } from "nostr-tools";
 import type { Event, Filter, Relay } from "nostr-tools";
 import type { MemberRole } from "../src/lib/handles";
 import { VerifyClaim } from "../src/components/VerifyClaim";
+import { fetchHandles, fetchRoles } from "../src/lib/handles";
+
+vi.mock("../src/lib/handles", () => ({ fetchHandles: vi.fn(), fetchRoles: vi.fn() }));
 
 const DEPT_KEY = "a".repeat(64);
 const MEERA_KEY = "b".repeat(64);
@@ -50,6 +54,11 @@ describe("VerifyClaim", () => {
     [DEV_KEY, "student"],
     [CLUB_KEY, "club"],
   ]);
+
+  beforeEach(() => {
+    vi.mocked(fetchHandles).mockResolvedValue(handles);
+    vi.mocked(fetchRoles).mockResolvedValue(roles);
+  });
 
   const deptDenial: Event = {
     id: "1".repeat(64),
@@ -108,9 +117,13 @@ describe("VerifyClaim", () => {
     await user.click(screen.getByRole("button", { name: "Check" }));
 
     expect(
-      await screen.findByText("Exact text match — signed by @maths-dept (department)"),
+      await screen.findByText(
+        "Exact text match — signed by @maths-dept (department) on 6 Dec 2025",
+      ),
     ).toBeInTheDocument();
-    expect(screen.getByText("Signed by @maths-dept (department)")).toBeInTheDocument();
+    expect(
+      screen.getByText("Signed by @maths-dept (department) on 6 Dec 2025"),
+    ).toBeInTheDocument();
   });
 
   it("shows all exact signers and still surfaces related department denial", async () => {
@@ -143,7 +156,7 @@ describe("VerifyClaim", () => {
 
     expect(
       await screen.findByText(
-        "Exact text matches (2) — signed by @meera (student), @dev (student)",
+        "Exact text matches (2) — signed by @meera (student) on 6 Dec 2025, @dev (student) on 6 Dec 2025",
       ),
     ).toBeInTheDocument();
     expect(
@@ -175,7 +188,7 @@ describe("VerifyClaim", () => {
     await user.click(screen.getByRole("button", { name: "Check" }));
 
     expect(
-      await screen.findByText("Exact text match — signed by @quizclub (club)"),
+      await screen.findByText("Exact text match — signed by @quizclub (club) on 6 Dec 2025"),
     ).toBeInTheDocument();
     expect(
       screen.getByText(/posts from students, clubs, or bhawans are not department notices/i),
@@ -274,5 +287,88 @@ describe("VerifyClaim", () => {
 
     const heading = await screen.findByText(/^Exact text match/);
     expect(heading.closest(".verify-result")).toHaveClass(className);
+  });
+
+  // Like a relay that has these events, whatever the filters ask for.
+  async function check(events: Event[], pasted: string) {
+    const user = userEvent.setup();
+    render(
+      <VerifyClaim relay={fakeRelay(events)} handles={handles} roles={roles} connected={true} />,
+    );
+    await user.type(screen.getByRole("textbox"), pasted);
+    await user.click(screen.getByRole("button", { name: "Check" }));
+  }
+
+  it("matches a mention as the page shows it", async () => {
+    const npub = nip19.npubEncode(MEERA_KEY);
+    await check(
+      [{ ...deptDenial, content: `Well done nostr:${npub} on the quiz` }],
+      "Well done @meera on the quiz",
+    );
+
+    expect(await screen.findByText(/^Exact text match/)).toBeInTheDocument();
+  });
+
+  it("matches a long notice copied from the formatted page", async () => {
+    const notice: Event = {
+      ...deptDenial,
+      kind: 30023,
+      tags: [["d", "mess"]],
+      content: "## Dinner\n\nThe mess serves **dinner** until [9 pm](https://example.org).",
+    };
+    await check([notice], "Dinner The mess serves dinner until 9 pm.");
+
+    expect(await screen.findByText(/^Exact text match/)).toBeInTheDocument();
+  });
+
+  it("never confirms a notice its author deleted", async () => {
+    const deletion: Event = {
+      ...finalizeEvent(
+        { kind: 5, created_at: 1765100000, tags: [["e", "9".repeat(64)]], content: "" },
+        generateSecretKey(),
+      ),
+    };
+    const author = generateSecretKey();
+    const notice = finalizeEvent(
+      { kind: 1, created_at: 1765000000, tags: [], content: "Quiz moved to Sunday" },
+      author,
+    );
+    const real = finalizeEvent(
+      { kind: 5, created_at: 1765100000, tags: [["e", notice.id]], content: "" },
+      author,
+    );
+    const relay = {
+      connected: true,
+      subscribe(filters: Filter[], callbacks: Parameters<Relay["subscribe"]>[1]) {
+        queueMicrotask(() => {
+          const found = "search" in filters[0] ? [notice] : [notice, real, deletion];
+          for (const event of found) callbacks.onevent?.(event);
+          callbacks.oneose?.();
+        });
+        return { close() {} };
+      },
+    } as unknown as Relay;
+    const user = userEvent.setup();
+    render(<VerifyClaim relay={relay} handles={handles} roles={roles} connected={true} />);
+    await user.type(screen.getByRole("textbox"), notice.content);
+    await user.click(screen.getByRole("button", { name: "Check" }));
+
+    expect(await screen.findByText("Deleted by its author")).toBeInTheDocument();
+    expect(screen.queryByText(/^Exact text match/)).not.toBeInTheDocument();
+  });
+
+  it("uses the roles as they are now, not as the page loaded them", async () => {
+    vi.mocked(fetchRoles).mockResolvedValue(new Map());
+    await check([deptDenial], deptDenial.content);
+
+    expect(await screen.findByText(/not department notices/)).toBeInTheDocument();
+  });
+
+  it("says so when the list of roles can't be loaded", async () => {
+    vi.mocked(fetchRoles).mockRejectedValue(new Error("offline"));
+    await check([deptDenial], deptDenial.content);
+
+    expect(await screen.findByText(/Couldn't load the list of members/)).toBeInTheDocument();
+    expect(screen.queryByText(/^Exact text match/)).not.toBeInTheDocument();
   });
 });

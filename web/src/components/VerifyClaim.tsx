@@ -1,9 +1,35 @@
 import { useState, type FormEvent } from "react";
 import type { Event, Relay } from "nostr-tools";
-import type { Handles, Roles } from "../lib/handles";
+import { fetchHandles, fetchRoles, type Handles, type Roles } from "../lib/handles";
 import { shortKey } from "../lib/keys";
 import { verifyClaim, type VerificationResult } from "../lib/verify";
 import { Post } from "./Post";
+
+const LISTS_TIMEOUT_MS = 8_000;
+
+type Lists = { handles: Handles; roles: Roles };
+
+/** Who's who right now, so a key removed or banned since the page loaded isn't trusted. */
+function freshLists(): Promise<Lists> {
+  let timer: ReturnType<typeof setTimeout>;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(reject, LISTS_TIMEOUT_MS);
+  });
+  return Promise.race([Promise.all([fetchHandles(), fetchRoles()]), timeout])
+    .then(([handles, roles]) => ({ handles, roles }))
+    .catch(() => {
+      throw new Error("Couldn't load the list of members and their roles. Try again.");
+    })
+    .finally(() => clearTimeout(timer));
+}
+
+function postedOn(createdAt: number): string {
+  return new Date(createdAt * 1000).toLocaleDateString("en-IN", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+}
 
 type Props = {
   relay: Relay;
@@ -13,7 +39,10 @@ type Props = {
 };
 
 /** Let students paste a forwarded message to see who signed it, if anyone did. */
-export function VerifyClaim({ relay, handles, roles, connected }: Props) {
+export function VerifyClaim({ relay, connected, ...loaded }: Props) {
+  // The lists fetched for the last check, which are newer than the ones the page loaded with.
+  const [fresh, setFresh] = useState<Lists | null>(null);
+  const { handles, roles } = fresh ?? loaded;
   const [text, setText] = useState("");
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState("");
@@ -31,8 +60,12 @@ export function VerifyClaim({ relay, handles, roles, connected }: Props) {
     setChecking(true);
     setError("");
     try {
-      const officials = [...roles].filter(([, role]) => role !== "student").map(([key]) => key);
-      const outcome = await verifyClaim(relay, text, officials);
+      const lists = await freshLists();
+      const officials = [...lists.roles]
+        .filter(([, role]) => role !== "student")
+        .map(([key]) => key);
+      const outcome = await verifyClaim(relay, text, officials, lists.handles);
+      setFresh(lists);
       setResult(outcome);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn't check this message.");
@@ -63,7 +96,9 @@ export function VerifyClaim({ relay, handles, roles, connected }: Props) {
           const handle = handles.get(match.pubkey);
           return (
             <div key={match.id} className="verify-match">
-              <div className="verify-signer">Signed by {signerLabel(match.pubkey)}</div>
+              <div className="verify-signer">
+                Signed by {signerLabel(match.pubkey)} on {postedOn(match.created_at)}
+              </div>
               <Post event={match} handle={handle} />
             </div>
           );
@@ -136,8 +171,8 @@ export function VerifyClaim({ relay, handles, roles, connected }: Props) {
         >
           <strong>
             {result.exact.length === 1
-              ? `Exact text match — signed by ${signerLabel(result.exact[0].pubkey)}`
-              : `Exact text matches (${result.exact.length}) — signed by ${result.exact.map((e) => signerLabel(e.pubkey)).join(", ")}`}
+              ? `Exact text match — signed by ${signerLabel(result.exact[0].pubkey)} on ${postedOn(result.exact[0].created_at)}`
+              : `Exact text matches (${result.exact.length}) — signed by ${result.exact.map((e) => `${signerLabel(e.pubkey)} on ${postedOn(e.created_at)}`).join(", ")}`}
           </strong>
           {hasNonDepartmentExact && (
             <p>
@@ -165,6 +200,18 @@ export function VerifyClaim({ relay, handles, roles, connected }: Props) {
             {result.near.length === 1 ? "this signed post" : "these signed posts"}:
           </p>
           {renderMatches(result.near)}
+        </div>
+      )}
+
+      {result && result.deleted.length > 0 && (
+        <div className="verify-result verify-result--none" role="status">
+          <strong>Deleted by its author</strong>
+          {result.deleted.map(({ event, at }) => (
+            <p key={event.id}>
+              {signerLabel(event.pubkey)} posted a matching message on {postedOn(event.created_at)}{" "}
+              and deleted it on {postedOn(at)}. Don&apos;t treat it as current.
+            </p>
+          ))}
         </div>
       )}
 
